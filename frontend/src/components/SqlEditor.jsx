@@ -8,9 +8,11 @@ import {
   Sparkles, 
   AlertCircle,
   Terminal,
-  RefreshCw
+  RefreshCw,
+  Gauge,
+  Wand2
 } from 'lucide-react';
-import { formatSql, generateSqlFromPrompt } from '../services/api';
+import { formatSql, generateSqlFromPrompt, profileSqlQuery, optimizeSqlQuery } from '../services/api';
 import { useTheme } from '../context/ThemeContext';
 
 export default function SqlEditor({
@@ -27,6 +29,10 @@ export default function SqlEditor({
   const [nlPrompt, setNlPrompt] = useState('');
   const [generatingSql, setGeneratingSql] = useState(false);
   const [nlMeta, setNlMeta] = useState(null);
+  const [profiling, setProfiling] = useState(false);
+  const [profileResult, setProfileResult] = useState(null);
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimizeResult, setOptimizeResult] = useState(null);
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const { resolvedTheme } = useTheme();
@@ -147,6 +153,34 @@ export default function SqlEditor({
     }
   };
 
+  const handleProfile = async () => {
+    if (!query.trim() || profiling) return;
+    setProfiling(true);
+    setOptimizeResult(null);
+    try {
+      const res = await profileSqlQuery(query);
+      setProfileResult(res);
+    } catch (err) {
+      setProfileResult({ error: err.message });
+    } finally {
+      setProfiling(false);
+    }
+  };
+
+  const handleOptimize = async () => {
+    if (!query.trim() || optimizing) return;
+    setOptimizing(true);
+    setProfileResult(null);
+    try {
+      const res = await optimizeSqlQuery(query);
+      setOptimizeResult(res);
+    } catch (err) {
+      setOptimizeResult({ error: err.message });
+    } finally {
+      setOptimizing(false);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full rounded-2xl glass-panel overflow-hidden border border-white/10 shadow-2xl">
       {/* Editor Header Toolbar */}
@@ -162,6 +196,34 @@ export default function SqlEditor({
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            onClick={handleProfile}
+            disabled={profiling}
+            className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-lg text-slate-300 hover:text-emerald-300 hover:bg-surface-100 transition-colors border border-white/5"
+            title="Run DuckDB EXPLAIN ANALYZE physical query profiler"
+          >
+            {profiling ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+            ) : (
+              <Gauge className="w-3.5 h-3.5 text-emerald-400" />
+            )}
+            <span className="hidden sm:inline">Profile</span>
+          </button>
+
+          <button
+            onClick={handleOptimize}
+            disabled={optimizing}
+            className="flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-lg text-slate-300 hover:text-amber-300 hover:bg-surface-100 transition-colors border border-white/5"
+            title="AI SQL Optimizer: suggest predicate pushdowns or CTE rewrites"
+          >
+            {optimizing ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-400" />
+            ) : (
+              <Wand2 className="w-3.5 h-3.5 text-amber-400" />
+            )}
+            <span className="hidden sm:inline">Optimize</span>
+          </button>
+
           <button
             onClick={handleFormat}
             disabled={formatting}
@@ -254,6 +316,63 @@ export default function SqlEditor({
           }
         />
       </div>
+
+      {/* Physical Query Profiler (EXPLAIN ANALYZE) Strip */}
+      {profileResult && (
+        <div className="px-4 py-2.5 bg-emerald-500/10 border-t border-emerald-500/20 text-xs flex flex-wrap items-center justify-between gap-2">
+          {profileResult.error ? (
+            <span className="text-rose-300">{profileResult.error}</span>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-emerald-200 font-mono">
+              <span><strong>Latency:</strong> {profileResult.execution_time_ms} ms</span>
+              <span><strong>CPU:</strong> {profileResult.cpu_time_ms} ms</span>
+              <span><strong>Scanned:</strong> {profileResult.rows_scanned} rows</span>
+              <span><strong>Returned:</strong> {profileResult.rows_returned} rows ({profileResult.scan_selectivity_pct}%)</span>
+              <span><strong>Peak Mem:</strong> {profileResult.peak_memory_kb} KB</span>
+            </div>
+          )}
+          <button onClick={() => setProfileResult(null)} className="text-[10px] text-slate-400 hover:text-white">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* AI SQL Optimizer Strip */}
+      {optimizeResult && (
+        <div className="px-4 py-2.5 bg-amber-500/10 border-t border-amber-500/20 text-xs space-y-1.5">
+          {optimizeResult.error ? (
+            <span className="text-rose-300">{optimizeResult.error}</span>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-amber-300 text-[11px]">
+                  AI Optimizer ({optimizeResult.provider})
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      setQuery(optimizeResult.optimized_query);
+                      if (onVisualize) onVisualize(optimizeResult.optimized_query);
+                      setOptimizeResult(null);
+                    }}
+                    className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[10px] font-bold"
+                  >
+                    Apply & Run
+                  </button>
+                  <button onClick={() => setOptimizeResult(null)} className="text-[10px] text-slate-400 hover:text-white">
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+              {optimizeResult.suggestions?.length > 0 && (
+                <ul className="list-disc list-inside text-[11px] text-slate-300 space-y-0.5">
+                  {optimizeResult.suggestions.map((s, idx) => <li key={idx}>{s}</li>)}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Error Alert Bar if SQL parse error occurs */}
       {error && (

@@ -957,3 +957,51 @@ class ExecutionEngine:
             is_active_in_query=True
         )
         return snapshot, trimmed_df
+
+    def profile_query(self, raw_query: str) -> Dict[str, Any]:
+        """Run DuckDB EXPLAIN (ANALYZE, FORMAT JSON) to capture physical execution metrics."""
+        parsed = ParsedSql(raw_query)
+        clean_sql = parsed.raw_query.rstrip(";")
+
+        explain_rows = self.con.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) {clean_sql}").fetchall()
+        plan_json = json.loads(explain_rows[0][1])
+
+        result_df = self.con.execute(clean_sql).df()
+        rows_returned = int(len(result_df))
+
+        operators: List[Dict[str, Any]] = []
+
+        def _walk_ops(node: Dict[str, Any], depth: int = 0) -> None:
+            op_name = node.get("operator_name") or node.get("name") or "OPERATOR"
+            op_type = node.get("operator_type") or op_name
+            timing_ms = round(float(node.get("operator_timing", 0.0)) * 1000.0, 3)
+            cardinality = int(node.get("operator_cardinality", 0))
+            rows_scanned_op = int(node.get("operator_rows_scanned", 0))
+            if op_type != "EXPLAIN_ANALYZE":
+                operators.append({
+                    "operator": op_type.strip(),
+                    "depth": depth,
+                    "timing_ms": timing_ms,
+                    "rows_out": cardinality,
+                    "rows_scanned": rows_scanned_op,
+                })
+            for child in node.get("children", []):
+                _walk_ops(child, depth + 1)
+
+        _walk_ops(plan_json)
+
+        latency_ms = round(float(plan_json.get("latency", 0.0)) * 1000.0, 3)
+        cpu_ms = round(float(plan_json.get("cpu_time", 0.0)) * 1000.0, 3)
+        rows_scanned = int(plan_json.get("cumulative_rows_scanned", 0))
+        peak_mem_kb = round(float(plan_json.get("system_peak_buffer_memory", 0)) / 1024.0, 2)
+
+        return {
+            "success": True,
+            "execution_time_ms": latency_ms,
+            "cpu_time_ms": cpu_ms,
+            "rows_scanned": rows_scanned,
+            "rows_returned": rows_returned,
+            "scan_selectivity_pct": round((rows_returned / rows_scanned) * 100.0, 1) if rows_scanned > 0 else 100.0,
+            "peak_memory_kb": peak_mem_kb,
+            "operators": operators,
+        }

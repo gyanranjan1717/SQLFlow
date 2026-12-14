@@ -11,7 +11,9 @@ import {
   CheckCircle2,
   XCircle,
   Database,
-  ArrowRight
+  ArrowRight,
+  Clock,
+  Bell
 } from 'lucide-react';
 import {
   fetchWarehouseTables,
@@ -20,7 +22,9 @@ import {
   fetchWarehouseLineage,
   traceQueryLineage,
   exportParquet,
-  getParquetDownloadUrl
+  getParquetDownloadUrl,
+  fetchPipelineSchedule,
+  updatePipelineSchedule
 } from '../services/api';
 
 export default function WarehouseWorkbenchModal({
@@ -40,23 +44,48 @@ export default function WarehouseWorkbenchModal({
   const [runningElt, setRunningElt] = useState(false);
   const [exportStatus, setExportStatus] = useState(null);
   const [partitionCol, setPartitionCol] = useState({});
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleInterval, setScheduleInterval] = useState(15);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [savingSchedule, setSavingSchedule] = useState(false);
 
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [whRes, runsRes, linRes] = await Promise.all([
+      const [whRes, runsRes, linRes, schedRes] = await Promise.all([
         fetchWarehouseTables(),
         fetchPipelineRuns(15),
-        fetchWarehouseLineage()
+        fetchWarehouseLineage(),
+        fetchPipelineSchedule()
       ]);
       setTables(whRes.tables || []);
       setR2Configured(Boolean(whRes.r2_configured));
       setRuns(runsRes.runs || []);
       setLineageData(linRes);
+      setScheduleEnabled(Boolean(schedRes.enabled));
+      setScheduleInterval(schedRes.interval_minutes || 15);
     } catch (e) {
       console.error('Workbench load error:', e);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveSchedule = async (nextEnabled = scheduleEnabled) => {
+    setSavingSchedule(true);
+    try {
+      const res = await updatePipelineSchedule(nextEnabled, Number(scheduleInterval), webhookUrl);
+      setScheduleEnabled(Boolean(res.enabled));
+      setExportStatus({
+        type: 'success',
+        message: res.enabled
+          ? `APScheduler Cron enabled: running every ${res.interval_minutes} min.${res.next_run_time ? ` Next run: ${res.next_run_time}` : ''}`
+          : 'APScheduler Cron paused.'
+      });
+    } catch (e) {
+      setExportStatus({ type: 'error', message: e.message });
+    } finally {
+      setSavingSchedule(false);
     }
   };
 
@@ -364,41 +393,102 @@ export default function WarehouseWorkbenchModal({
               </div>
             </div>
           ) : (
-            <div className="rounded-xl bg-surface-200/70 border border-white/10 overflow-hidden">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-surface-100 text-slate-400 uppercase text-[10px] border-b border-white/10">
-                  <tr>
-                    <th className="px-4 py-2.5">Run ID</th>
-                    <th className="px-4 py-2.5">Trigger</th>
-                    <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5">Quality</th>
-                    <th className="px-4 py-2.5">Rows</th>
-                    <th className="px-4 py-2.5">Models</th>
-                    <th className="px-4 py-2.5">Duration</th>
-                    <th className="px-4 py-2.5">Timestamp</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5 text-slate-200">
-                  {runs.map((r) => (
-                    <tr key={r.run_id} className="hover:bg-white/5">
-                      <td className="px-4 py-2.5 font-mono text-cyan-300">{r.run_id}</td>
-                      <td className="px-4 py-2.5 capitalize">{r.trigger_type}</td>
-                      <td className="px-4 py-2.5">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          r.status === 'SUCCESS' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
-                        }`}>
-                          {r.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 font-semibold">{r.quality_status}</td>
-                      <td className="px-4 py-2.5">{r.rows_ingested}</td>
-                      <td className="px-4 py-2.5">{r.models_built}</td>
-                      <td className="px-4 py-2.5 font-mono">{r.duration_ms} ms</td>
-                      <td className="px-4 py-2.5 text-slate-400 text-[11px]">{r.created_at}</td>
+            <div className="space-y-4">
+              {/* APScheduler Cron & Quality-Gate Webhook Controls */}
+              <div className="p-4 rounded-xl bg-surface-200/80 border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <div className="flex items-center gap-1.5 text-cyan-300 font-bold">
+                    <Clock className="w-4 h-4" />
+                    <span>APScheduler Cron:</span>
+                  </div>
+                  <button
+                    onClick={() => handleSaveSchedule(!scheduleEnabled)}
+                    disabled={savingSchedule}
+                    className={`px-2.5 py-1 rounded-lg font-bold border transition ${
+                      scheduleEnabled
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : 'bg-surface-100 text-slate-400 border-white/10'
+                    }`}
+                  >
+                    {scheduleEnabled ? 'ON (Active)' : 'OFF (Paused)'}
+                  </button>
+                  <select
+                    value={scheduleInterval}
+                    onChange={(e) => setScheduleInterval(Number(e.target.value))}
+                    className="bg-surface-100 text-slate-200 border border-white/10 rounded-lg px-2 py-1 text-xs"
+                  >
+                    <option value={5}>Every 5 min</option>
+                    <option value={15}>Every 15 min</option>
+                    <option value={30}>Every 30 min</option>
+                    <option value={60}>Every 60 min</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px] justify-end">
+                  <div className="relative flex-1 max-w-xs flex items-center">
+                    <Bell className="w-3.5 h-3.5 text-amber-400 absolute left-2.5 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={webhookUrl}
+                      onChange={(e) => setWebhookUrl(e.target.value)}
+                      placeholder="Optional Slack / Webhook URL for Quality FAIL alerts..."
+                      className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-surface-100 text-slate-200 placeholder:text-slate-500 border border-white/10 focus:border-cyan-500/50 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    onClick={() => handleSaveSchedule(scheduleEnabled)}
+                    disabled={savingSchedule}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-xs font-semibold transition"
+                  >
+                    {savingSchedule ? 'Saving...' : 'Save Schedule'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-surface-200/70 border border-white/10 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-surface-100 text-slate-400 uppercase text-[10px] border-b border-white/10">
+                    <tr>
+                      <th className="px-3 py-2.5">Run ID</th>
+                      <th className="px-3 py-2.5">Trigger</th>
+                      <th className="px-3 py-2.5">Status</th>
+                      <th className="px-3 py-2.5">Quality</th>
+                      <th className="px-3 py-2.5">CDC (Ins / Upd / Skip)</th>
+                      <th className="px-3 py-2.5">Watermark</th>
+                      <th className="px-3 py-2.5">Duration</th>
+                      <th className="px-3 py-2.5">Timestamp</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-slate-200">
+                    {runs.map((r) => (
+                      <tr key={r.run_id} className="hover:bg-white/5">
+                        <td className="px-3 py-2.5 font-mono text-cyan-300">{r.run_id}</td>
+                        <td className="px-3 py-2.5 capitalize">{r.trigger_type}</td>
+                        <td className="px-3 py-2.5">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            r.status === 'SUCCESS'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : r.status === 'BLOCKED_BY_QUALITY_GATE'
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                          }`}>
+                            {r.status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 font-semibold">{r.quality_status}</td>
+                        <td className="px-3 py-2.5 font-mono text-[11px]">
+                          <span className="text-emerald-400">+{r.rows_inserted ?? 0}</span>{' / '}
+                          <span className="text-amber-300">~{r.rows_updated ?? 0}</span>{' / '}
+                          <span className="text-slate-400">={r.rows_skipped ?? 0}</span>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-[10px] text-slate-400">{r.watermark_ts || '—'}</td>
+                        <td className="px-3 py-2.5 font-mono">{r.duration_ms} ms</td>
+                        <td className="px-3 py-2.5 text-slate-400 text-[11px]">{r.created_at}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>

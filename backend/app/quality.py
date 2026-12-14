@@ -21,7 +21,7 @@ PRIMARY_KEYS: Dict[str, str] = {
 
 EXPECTED_SCHEMAS: Dict[str, List[str]] = {
     "raw_employees": ["emp_id", "name", "department", "role", "salary", "experience", "rating"],
-    "raw_orders": ["order_id", "customer", "category", "item", "quantity", "unit_price", "status"],
+    "raw_orders": ["order_id", "customer", "category", "item", "quantity", "unit_price", "status", "updated_at"],
     "raw_departments": ["dept_name", "dept_head", "floor", "annual_budget"],
     "raw_students": ["student_id", "name", "major", "gpa", "credits", "year", "scholarship"],
 }
@@ -40,6 +40,7 @@ def validate_table_in_con(
     con: duckdb.DuckDBPyConnection,
     table_name: str,
     null_threshold: float = 0.25,
+    prev_row_count: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Run automated DuckDB SQL data quality checks on a single table."""
     safe_name = f'"{table_name.replace(chr(34), "")}"'
@@ -52,7 +53,7 @@ def validate_table_in_con(
     checks: List[Dict[str, Any]] = []
     status = "PASS"
 
-    # 1. Row-count anomaly check
+    # 1. Row-count anomaly check (empty OR >20% drop from previous run)
     if row_count == 0:
         status = "FAIL"
         checks.append({
@@ -60,6 +61,15 @@ def validate_table_in_con(
             "status": "FAIL",
             "value": 0,
             "message": "Table is empty (0 rows)."
+        })
+    elif prev_row_count and prev_row_count > 0 and ((prev_row_count - row_count) / prev_row_count) > 0.20:
+        drop_pct = round(((prev_row_count - row_count) / prev_row_count) * 100, 1)
+        status = "FAIL"
+        checks.append({
+            "check": "row_count_anomaly",
+            "status": "FAIL",
+            "value": int(row_count),
+            "message": f"Row count dropped by {drop_pct}% ({prev_row_count} -> {row_count}), exceeding 20% threshold."
         })
     else:
         checks.append({

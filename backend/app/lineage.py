@@ -15,7 +15,8 @@ WAREHOUSE_SCHEMAS: Dict[str, Dict[str, str]] = {
     },
     "raw_orders": {
         "order_id": "INT", "customer": "VARCHAR", "category": "VARCHAR",
-        "item": "VARCHAR", "quantity": "INT", "unit_price": "DOUBLE", "status": "VARCHAR"
+        "item": "VARCHAR", "quantity": "INT", "unit_price": "DOUBLE", "status": "VARCHAR",
+        "updated_at": "TIMESTAMP"
     },
     "raw_departments": {
         "dept_name": "VARCHAR", "dept_head": "VARCHAR", "floor": "INT", "annual_budget": "DOUBLE"
@@ -31,7 +32,7 @@ WAREHOUSE_SCHEMAS: Dict[str, Dict[str, str]] = {
     "stg_orders": {
         "order_id": "INT", "customer": "VARCHAR", "category": "VARCHAR",
         "item": "VARCHAR", "quantity": "INT", "unit_price": "DOUBLE",
-        "total_amount": "DOUBLE", "status": "VARCHAR"
+        "total_amount": "DOUBLE", "status": "VARCHAR", "updated_at": "TIMESTAMP"
     },
     "stg_departments": {
         "dept_name": "VARCHAR", "dept_head": "VARCHAR", "floor": "INT", "annual_budget": "DOUBLE"
@@ -48,16 +49,18 @@ WAREHOUSE_SCHEMAS: Dict[str, Dict[str, str]] = {
     "fct_orders": {
         "order_id": "INT", "customer": "VARCHAR", "category": "VARCHAR", "item": "VARCHAR",
         "quantity": "INT", "unit_price": "DOUBLE", "total_amount": "DOUBLE",
-        "status": "VARCHAR", "is_completed": "BOOLEAN"
+        "status": "VARCHAR", "is_completed": "BOOLEAN", "updated_at": "TIMESTAMP"
     },
 }
 
 
 def _strip_dbt_jinja(sql_text: str) -> str:
-    """Convert dbt {{ source('bronze', 'tbl') }} and {{ ref('tbl') }} into plain DuckDB table names."""
+    """Convert dbt Jinja blocks/refs/sources into plain DuckDB SQL for sqlglot.lineage."""
+    sql_text = re.sub(r"\{\{\s*config\s*\(.*?\)\s*\}\}", "", sql_text, flags=re.DOTALL)
+    sql_text = re.sub(r"\{%\s*if\s+is_incremental\s*\(\s*\)\s*%\}.*?\{%\s*endif\s*%\}", "", sql_text, flags=re.DOTALL)
     sql_text = re.sub(r"\{\{\s*source\s*\(\s*['\"][^'\"]+['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}", r"\1", sql_text)
     sql_text = re.sub(r"\{\{\s*ref\s*\(\s*['\"]([^'\"]+)['\"]\s*\)\s*\}\}", r"\1", sql_text)
-    return sql_text
+    return sql_text.strip()
 
 
 def _load_dbt_model_sql() -> Dict[str, str]:

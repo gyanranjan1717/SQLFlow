@@ -39,6 +39,7 @@ from .warehouse import (
     is_r2_configured,
 )
 from .lineage import trace_query_lineage, get_warehouse_lineage
+from .scheduler import init_scheduler, configure_schedule, get_schedule_status
 
 # Load environment variables with absolute path
 ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
@@ -257,6 +258,10 @@ def on_startup():
         ensure_warehouse_initialized()
     except Exception as e:
         print(f"Warehouse startup init warning: {e}")
+    try:
+        init_scheduler()
+    except Exception as e:
+        print(f"Scheduler startup warning: {e}")
 
 @app.get("/api/tables", response_model=List[TableSchema])
 def list_tables():
@@ -722,6 +727,17 @@ class NL2SQLRequest(BaseModel):
     prompt: str
     active_table: Optional[str] = None
 
+class RunPipelineRequest(BaseModel):
+    webhook_url: Optional[str] = None
+
+class ScheduleRequest(BaseModel):
+    enabled: bool
+    interval_minutes: int = 15
+    webhook_url: Optional[str] = None
+
+class OptimizeRequest(BaseModel):
+    query: str
+
 
 @app.get("/api/warehouse/tables")
 def warehouse_tables():
@@ -741,11 +757,33 @@ def validate_pipeline():
 
 
 @app.post("/api/pipeline/run")
-def run_pipeline():
+def run_pipeline(req: Optional[RunPipelineRequest] = Body(default=None)):
     try:
-        return run_elt_pipeline(trigger_type="manual", custom_tables=CUSTOM_TABLES)
+        return run_elt_pipeline(
+            trigger_type="manual",
+            custom_tables=CUSTOM_TABLES,
+            webhook_url=req.webhook_url if req else None,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"ELT pipeline execution failed: {str(e)}")
+
+
+@app.get("/api/pipeline/schedule")
+def get_pipeline_schedule():
+    return {"success": True, **get_schedule_status()}
+
+
+@app.post("/api/pipeline/schedule")
+def update_pipeline_schedule(req: ScheduleRequest):
+    try:
+        status = configure_schedule(
+            enabled=req.enabled,
+            interval_minutes=req.interval_minutes,
+            webhook_url=req.webhook_url,
+        )
+        return {"success": True, **status}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Schedule update failed: {str(e)}")
 
 
 @app.get("/api/pipeline/runs")
@@ -887,7 +925,7 @@ async def natural_language_to_sql(req: NL2SQLRequest):
         generated_sql = f"SELECT * FROM {tbl} LIMIT 10;"
         used_provider = "Local Fallback (No AI Key/Quota)"
 
-    # Validate & format with sqlglot + ParsedSql before returning
+    # Validate & format with sqlglot + ParsedSql (enforcing Read-Only SQL Guardrail)
     validated = False
     validation_error = None
     try:
@@ -896,6 +934,8 @@ async def natural_language_to_sql(req: NL2SQLRequest):
         validated = True
     except Exception as ve:
         validation_error = str(ve)
+        if "Read-Only Guardrail" in validation_error:
+            raise HTTPException(status_code=400, detail=validation_error)
 
     return {
         "success": True,
@@ -903,4 +943,125 @@ async def natural_language_to_sql(req: NL2SQLRequest):
         "query": generated_sql,
         "validated": validated,
         "validation_error": validation_error,
+    }
+
+
+@app.post("/api/profile")
+def profile_sql(request: VisualizeRequest):
+    if not request.query or not request.query.strip():
+        raise HTTPException(status_code=400, detail="Please provide a SQL query.")
+
+    merged_custom = dict(CUSTOM_TABLES)
+    if request.custom_tables:
+        merged_custom.update(request.custom_tables)
+
+    engine = ExecutionEngine(custom_tables=merged_custom)
+    try:
+        return engine.profile_query(request.query)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Query profiling failed: {str(e)}")
+
+
+@app.post("/api/optimize")
+async def optimize_sql(req: OptimizeRequest):
+    if not req.query or not req.query.strip():
+        raise HTTPException(status_code=400, detail="Please provide a SQL query.")
+
+    # Enforce Read-Only SQL Guardrail before optimizing
+    try:
+        ParsedSql(req.query)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
+    cfg = get_config()
+    provider = cfg.get("active_provider", "gemini")
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    openai_key = os.getenv("OPENAI_API_KEY")
+
+    prompt = (
+        "You are a senior DuckDB SQL performance engineer.\n"
+        "Analyze the SQL query below and rewrite it for optimal performance "
+        "(e.g., predicate pushdown, replacing SELECT * with explicit columns if appropriate, "
+        "simplifying subqueries into CTEs, or avoiding redundant sorts).\n"
+        "Return JSON ONLY with keys: \"optimized_query\" (string, valid read-only DuckDB SELECT) "
+        "and \"suggestions\" (array of 2-3 concise bullet strings).\n\n"
+        f"SQL Query:\n{req.query}"
+    )
+
+    optimized_query = None
+    suggestions: List[str] = []
+    used_provider = "Local Heuristic"
+
+    if (provider == "gemini" or not openai_key) and gemini_key:
+        model_name = cfg.get("gemini_model", "gemini-2.5-flash")
+        for m in [model_name, "gemini-2.5-flash", "gemini-2.0-flash"]:
+            try:
+                async with httpx.AsyncClient(timeout=25.0) as client:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={gemini_key}"
+                    payload = {
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {
+                            "temperature": 0.1,
+                            "responseMimeType": "application/json",
+                        },
+                    }
+                    res = await client.post(url, json=payload)
+                    if res.status_code == 200:
+                        raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        parsed_json = json.loads(_clean_sql_markdown(raw_text))
+                        optimized_query = parsed_json.get("optimized_query")
+                        suggestions = parsed_json.get("suggestions", [])
+                        used_provider = f"Google Gemini ({m})"
+                        break
+            except Exception:
+                continue
+
+    if not optimized_query and openai_key:
+        model_name = cfg.get("openai_model", "gpt-4o-mini")
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                res = await client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {openai_key}"},
+                    json={
+                        "model": model_name,
+                        "temperature": 0.1,
+                        "response_format": {"type": "json_object"},
+                        "messages": [{"role": "user", "content": prompt}],
+                    },
+                )
+                if res.status_code == 200:
+                    parsed_json = json.loads(res.json()["choices"][0]["message"]["content"])
+                    optimized_query = parsed_json.get("optimized_query")
+                    suggestions = parsed_json.get("suggestions", [])
+                    used_provider = f"OpenAI ({model_name})"
+        except Exception:
+            pass
+
+    if not optimized_query:
+        optimized_query = sqlglot.transpile(req.query, read="duckdb", pretty=True)[0] + ";"
+        suggestions = [
+            "Formatted query using sqlglot DuckDB AST.",
+            "Filter early with WHERE predicates before JOIN/GROUP BY to reduce intermediate cardinality.",
+        ]
+
+    # Validate optimized query against Read-Only SQL Guardrail
+    validated = False
+    try:
+        ParsedSql(optimized_query)
+        optimized_query = sqlglot.transpile(optimized_query, read="duckdb", pretty=True)[0] + ";"
+        validated = True
+    except Exception:
+        optimized_query = sqlglot.transpile(req.query, read="duckdb", pretty=True)[0] + ";"
+        validated = True
+
+    return {
+        "success": True,
+        "provider": used_provider,
+        "optimized_query": optimized_query,
+        "suggestions": suggestions,
+        "validated": validated,
     }

@@ -237,3 +237,49 @@ export async function generateSqlFromPrompt(prompt, activeTable = null) {
   }
   return res.json();
 }
+
+export async function fetchPipelineSchedule() {
+  const res = await fetch(`${API_BASE}/pipeline/schedule`);
+  if (!res.ok) throw new Error('Failed to fetch pipeline schedule');
+  return res.json();
+}
+
+export async function updatePipelineSchedule(enabled, intervalMinutes = 15, webhookUrl = '') {
+  const res = await fetch(`${API_BASE}/pipeline/schedule`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      enabled,
+      interval_minutes: intervalMinutes,
+      webhook_url: webhookUrl
+    })
+  });
+  if (!res.ok) throw new Error('Failed to update schedule');
+  return res.json();
+}
+
+export async function profileSqlQuery(query) {
+  const res = await fetch(`${API_BASE}/profile`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Profiling failed' }));
+    throw new Error(err.detail || 'Profiling failed');
+  }
+  return res.json();
+}
+
+export async function optimizeSqlQuery(query) {
+  const res = await fetch(`${API_BASE}/optimize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Optimization failed' }));
+    throw new Error(err.detail || 'Optimization failed');
+  }
+  return res.json();
+}

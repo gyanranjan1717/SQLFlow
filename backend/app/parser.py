@@ -1,25 +1,87 @@
 import sqlglot
 from sqlglot import exp
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 from .models import AstInfo
+
+FORBIDDEN_EXPRESSION_TYPES = (
+    exp.Drop,
+    exp.Delete,
+    exp.Update,
+    exp.Insert,
+    exp.Create,
+    exp.Alter,
+    exp.Copy,
+    exp.Command,
+    exp.Merge,
+    exp.TruncateTable,
+    exp.Pragma,
+    exp.Attach,
+    exp.Detach,
+    exp.Transaction,
+    exp.Commit,
+    exp.Rollback,
+)
+
+FORBIDDEN_FUNCTIONS = {
+    "read_csv", "read_csv_auto", "read_parquet", "read_json", "read_json_auto",
+    "read_text", "read_blob", "glob", "duckdb_secrets", "getenv", "current_setting",
+    "copy_to", "install_extension", "load_extension",
+}
+
+
+def validate_read_only_sql(raw_query: str) -> exp.Select:
+    """Enforce strict read-only SELECT/CTE guardrail and block mutating or file-I/O SQL."""
+    cleaned = raw_query.strip()
+    if not cleaned:
+        raise ValueError("Empty SQL query.")
+
+    try:
+        statements = [s for s in sqlglot.parse(cleaned, read="duckdb") if s is not None]
+    except Exception:
+        try:
+            statements = [s for s in sqlglot.parse(cleaned) if s is not None]
+        except Exception as e:
+            raise ValueError(f"SQL Syntax Error: {str(e)}")
+
+    if len(statements) != 1:
+        raise ValueError("Read-Only Guardrail: Multiple SQL statements are not allowed.")
+
+    root = statements[0]
+    if isinstance(root, FORBIDDEN_EXPRESSION_TYPES) or not isinstance(root, (exp.Select, exp.With, exp.Union, exp.Subquery)):
+        raise ValueError(
+            f"Read-Only Guardrail: Statement type '{type(root).__name__}' is blocked. Only SELECT queries are permitted."
+        )
+
+    for node in root.walk():
+        if isinstance(node, FORBIDDEN_EXPRESSION_TYPES):
+            raise ValueError(
+                f"Read-Only Guardrail: Mutating or unsafe operation '{type(node).__name__}' is blocked."
+            )
+        if isinstance(node, exp.Anonymous):
+            fn_name = (node.name or "").lower()
+            if fn_name in FORBIDDEN_FUNCTIONS or fn_name.startswith("pragma_"):
+                raise ValueError(
+                    f"Read-Only Guardrail: Unsafe function '{fn_name}()' is blocked."
+                )
+        if isinstance(node, exp.Func):
+            fn_name = (node.sql_name() or "").lower()
+            if fn_name in FORBIDDEN_FUNCTIONS or fn_name.startswith("pragma_"):
+                raise ValueError(
+                    f"Read-Only Guardrail: Unsafe function '{fn_name}()' is blocked."
+                )
+
+    if isinstance(root, exp.Select):
+        return root
+    select = root.find(exp.Select)
+    if not select:
+        raise ValueError("Only SELECT queries are supported in the visualizer.")
+    return select
+
 
 class ParsedSql:
     def __init__(self, raw_query: str):
         self.raw_query = raw_query.strip()
-        # Parse expression
-        try:
-            self.expression = sqlglot.parse_one(self.raw_query, read="duckdb")
-        except Exception:
-            try:
-                self.expression = sqlglot.parse_one(self.raw_query)
-            except Exception as e:
-                raise ValueError(f"SQL Syntax Error: {str(e)}")
-
-        if not isinstance(self.expression, exp.Select):
-            select = self.expression.find(exp.Select)
-            if not select:
-                raise ValueError("Only SELECT queries are supported in the visualizer.")
-            self.expression = select
+        self.expression = validate_read_only_sql(self.raw_query)
 
         self.ctes: List[Tuple[str, str]] = []
         for cte in self.expression.find_all(exp.CTE):
