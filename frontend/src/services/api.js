@@ -156,3 +156,84 @@ export async function fetchLiveModels() {
   if (!res.ok) throw new Error('Failed to fetch live models');
   return res.json();
 }
+
+// =============================================================================
+// DATA ENGINEERING WORKBENCH & AI NL2SQL SERVICES
+// =============================================================================
+
+export async function fetchWarehouseTables() {
+  const res = await fetch(`${API_BASE}/warehouse/tables`);
+  if (!res.ok) throw new Error('Failed to fetch warehouse tables');
+  return res.json();
+}
+
+export async function validatePipeline() {
+  const res = await fetch(`${API_BASE}/pipeline/validate`, { method: 'POST' });
+  if (!res.ok) throw new Error('Data quality validation failed');
+  return res.json();
+}
+
+export async function runEltPipeline() {
+  const res = await fetch(`${API_BASE}/pipeline/run`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Pipeline run failed' }));
+    throw new Error(err.detail || 'Pipeline run failed');
+  }
+  return res.json();
+}
+
+export async function fetchPipelineRuns(limit = 15) {
+  const res = await fetch(`${API_BASE}/pipeline/runs?limit=${limit}`);
+  if (!res.ok) throw new Error('Failed to fetch pipeline runs');
+  return res.json();
+}
+
+export async function fetchWarehouseLineage() {
+  const res = await fetch(`${API_BASE}/lineage`);
+  if (!res.ok) throw new Error('Failed to fetch column lineage');
+  return res.json();
+}
+
+export async function traceQueryLineage(query) {
+  const res = await fetch(`${API_BASE}/lineage/query`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query })
+  });
+  if (!res.ok) throw new Error('Failed to trace query lineage');
+  return res.json();
+}
+
+export async function exportParquet(tableName, partitionBy = null, uploadToR2 = false) {
+  const res = await fetch(`${API_BASE}/export/parquet`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      table_name: tableName,
+      partition_by: partitionBy,
+      upload_to_r2: uploadToR2
+    })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Parquet export failed' }));
+    throw new Error(err.detail || 'Parquet export failed');
+  }
+  return res.json();
+}
+
+export function getParquetDownloadUrl(tableName) {
+  return `${API_BASE}/export/parquet/${encodeURIComponent(tableName)}/download`;
+}
+
+export async function generateSqlFromPrompt(prompt, activeTable = null) {
+  const res = await fetch(`${API_BASE}/nl2sql`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt, active_table: activeTable })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'NL2SQL generation failed' }));
+    throw new Error(err.detail || 'NL2SQL generation failed');
+  }
+  return res.json();
+}

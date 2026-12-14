@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   Shield,
   HardDrive,
+  Layers,
   Sun,
   Moon,
   Laptop
@@ -36,6 +37,7 @@ export default function Navbar({
   onOpenSchema,
   onOpenAdmin,
   onOpenDatasets,
+  onOpenWorkbench,
   stepsCount
 }) {
   const { theme, resolvedTheme, setTheme } = useTheme();
@@ -168,6 +170,16 @@ export default function Navbar({
           >
             <HardDrive className="w-3.5 h-3.5 text-cyan-400" />
             <span className="hidden sm:inline">Storage</span>
+          </button>
+
+          {/* Data Engineering Workbench */}
+          <button
+            onClick={onOpenWorkbench}
+            className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 mt-4 sm:mt-0 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 hover:border-cyan-400 transition-all shadow-sm"
+            title="Medallion Warehouse (dbt-duckdb), Lineage, Run Logs & Parquet/R2 Export"
+          >
+            <Layers className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="hidden sm:inline">DE Workbench</span>
           </button>
 
           {/* Admin Panel Button */}

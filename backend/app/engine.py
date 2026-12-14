@@ -13,6 +13,7 @@ from .models import (
 )
 from .parser import ParsedSql
 from .datasets import SAMPLE_DATASETS
+from .warehouse import load_warehouse_dataframes
 
 # Distinct vibrant colors for group bucketing
 GROUP_COLORS = [
@@ -49,6 +50,14 @@ class ExecutionEngine:
         for name, rows in SAMPLE_DATASETS.items():
             df = pd.DataFrame(rows)
             self.con.register(name, df)
+
+        # Register persistent Medallion warehouse tables (Bronze / Silver / Gold)
+        try:
+            for wh_name, wh_df in load_warehouse_dataframes().items():
+                if not wh_df.empty:
+                    self.con.register(wh_name, wh_df)
+        except Exception:
+            pass
         
         # Register custom tables if provided
         if custom_tables:

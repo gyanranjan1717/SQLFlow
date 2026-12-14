@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Body
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from .models import (
@@ -26,6 +27,18 @@ from .datasets import (
 )
 from .engine import ExecutionEngine
 from .local_ocr import run_local_table_extraction
+from .parser import ParsedSql
+from .warehouse import (
+    ensure_warehouse_initialized,
+    run_elt_pipeline,
+    validate_bronze_layer,
+    get_warehouse_tables,
+    get_pipeline_runs,
+    export_table_to_parquet,
+    load_warehouse_dataframes,
+    is_r2_configured,
+)
+from .lineage import trace_query_lineage, get_warehouse_lineage
 
 # Load environment variables with absolute path
 ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env")
@@ -238,15 +251,37 @@ async def fetch_live_models():
 # DATA & TABLE MANAGEMENT ENDPOINTS
 # =============================================================================
 
+@app.on_event("startup")
+def on_startup():
+    try:
+        ensure_warehouse_initialized()
+    except Exception as e:
+        print(f"Warehouse startup init warning: {e}")
+
 @app.get("/api/tables", response_model=List[TableSchema])
 def list_tables():
     results = []
+    seen = set()
     for name, rows in SAMPLE_DATASETS.items():
         results.append(get_table_schema(name, rows))
+        seen.add(name)
     for name, rows in CUSTOM_TABLES.items():
         schema = get_table_schema(name, rows)
         schema.description = f"User uploaded dataset ({len(rows)} rows)"
         results.append(schema)
+        seen.add(name)
+    try:
+        for wh_name, wh_df in load_warehouse_dataframes().items():
+            if wh_name in seen or wh_df.empty:
+                continue
+            rows = wh_df.to_dict(orient="records")
+            schema = get_table_schema(wh_name, rows)
+            layer = "GOLD" if wh_name.startswith(("dim_", "fct_")) else ("SILVER" if wh_name.startswith("stg_") else "BRONZE")
+            schema.description = f"[{layer}] DuckDB warehouse table ({len(rows)} rows)"
+            results.append(schema)
+            seen.add(wh_name)
+    except Exception:
+        pass
     return results
 
 @app.get("/api/tables/{name}")
@@ -256,6 +291,10 @@ def get_table(name: str):
         return {"table_name": name, "schema": get_table_schema(name, rows), "data": rows}
     if name in SAMPLE_DATASETS:
         rows = SAMPLE_DATASETS[name]
+        return {"table_name": name, "schema": get_table_schema(name, rows), "data": rows}
+    wh_dfs = load_warehouse_dataframes()
+    if name in wh_dfs:
+        rows = wh_dfs[name].to_dict(orient="records")
         return {"table_name": name, "schema": get_table_schema(name, rows), "data": rows}
     raise HTTPException(status_code=404, detail=f"Table '{name}' not found.")
 
@@ -665,3 +704,203 @@ def visualize_sql(request: VisualizeRequest):
     engine = ExecutionEngine(custom_tables=merged_custom)
     response = engine.execute_and_snapshot(request.query)
     return response
+
+
+# =============================================================================
+# DATA ENGINEERING WORKBENCH: ELT, QUALITY, LINEAGE, PARQUET/R2 & NL2SQL
+# =============================================================================
+
+class ExportParquetRequest(BaseModel):
+    table_name: str
+    partition_by: Optional[str] = None
+    upload_to_r2: bool = False
+
+class LineageQueryRequest(BaseModel):
+    query: str
+
+class NL2SQLRequest(BaseModel):
+    prompt: str
+    active_table: Optional[str] = None
+
+
+@app.get("/api/warehouse/tables")
+def warehouse_tables():
+    return {
+        "success": True,
+        "r2_configured": is_r2_configured(),
+        "tables": get_warehouse_tables(),
+    }
+
+
+@app.post("/api/pipeline/validate")
+def validate_pipeline():
+    try:
+        return {"success": True, **validate_bronze_layer(custom_tables=CUSTOM_TABLES)}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Quality validation failed: {str(e)}")
+
+
+@app.post("/api/pipeline/run")
+def run_pipeline():
+    try:
+        return run_elt_pipeline(trigger_type="manual", custom_tables=CUSTOM_TABLES)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"ELT pipeline execution failed: {str(e)}")
+
+
+@app.get("/api/pipeline/runs")
+def list_pipeline_runs(limit: int = 20):
+    return {"success": True, "runs": get_pipeline_runs(limit=limit)}
+
+
+@app.get("/api/lineage")
+def warehouse_lineage():
+    return get_warehouse_lineage()
+
+
+@app.post("/api/lineage/query")
+def query_lineage(req: LineageQueryRequest):
+    if not req.query or not req.query.strip():
+        raise HTTPException(status_code=400, detail="Query is required")
+    return trace_query_lineage(req.query)
+
+
+@app.post("/api/export/parquet")
+def export_parquet(req: ExportParquetRequest):
+    try:
+        return export_table_to_parquet(
+            table_name=req.table_name,
+            partition_by=req.partition_by or None,
+            upload_to_r2=req.upload_to_r2,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Parquet export failed: {str(e)}")
+
+
+@app.get("/api/export/parquet/{table_name}/download")
+def download_parquet(table_name: str):
+    try:
+        res = export_table_to_parquet(table_name=table_name, partition_by=None, upload_to_r2=False)
+        file_path = res["local_path"]
+        return FileResponse(
+            path=file_path,
+            filename=f"{res['table_name']}.parquet",
+            media_type="application/octet-stream",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Parquet download failed: {str(e)}")
+
+
+def _clean_sql_markdown(raw_sql: str) -> str:
+    txt = raw_sql.strip()
+    if txt.startswith("```sql"):
+        txt = txt[6:]
+    elif txt.startswith("```"):
+        txt = txt[3:]
+    if txt.endswith("```"):
+        txt = txt[:-3]
+    return txt.strip()
+
+
+@app.post("/api/nl2sql")
+async def natural_language_to_sql(req: NL2SQLRequest):
+    if not req.prompt or not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="Please enter a natural language prompt.")
+
+    load_dotenv(dotenv_path=ENV_PATH, override=True)
+    cfg = get_config()
+    provider = cfg.get("active_provider", "gemini")
+    temp = cfg.get("temperature", 0.1)
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    openai_key = os.getenv("OPENAI_API_KEY")
+
+    # Build compact schema context from all available tables
+    schema_lines = []
+    for tbl in list_tables():
+        cols_str = ", ".join(f"{c['name']} ({c['type']})" for c in tbl.columns)
+        schema_lines.append(f"- {tbl.table_name}: {cols_str}")
+    schema_context = "\n".join(schema_lines)
+
+    focus_hint = f"Focus table (if applicable): {req.active_table}." if req.active_table else ""
+    system_prompt = (
+        "You are an expert DuckDB SQL generator for SQLFlow.\n"
+        "Convert the user's natural language question into a single valid DuckDB SELECT query "
+        "(CTEs, JOINs, GROUP BY, HAVING, and Window functions are supported).\n"
+        "Return ONLY raw SQL code, with no markdown fences and no explanation.\n\n"
+        f"Available Tables:\n{schema_context}\n{focus_hint}"
+    )
+
+    generated_sql = None
+    used_provider = "Local Heuristic"
+
+    if (provider == "gemini" or not openai_key) and gemini_key:
+        model_name = cfg.get("gemini_model", "gemini-2.5-flash")
+        for m in [model_name, "gemini-2.5-flash", "gemini-2.0-flash"]:
+            try:
+                async with httpx.AsyncClient(timeout=25.0) as client:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={gemini_key}"
+                    payload = {
+                        "contents": [{"parts": [{"text": f"{system_prompt}\n\nUser Question: {req.prompt}"}]}],
+                        "generationConfig": {"temperature": temp},
+                    }
+                    res = await client.post(url, json=payload)
+                    if res.status_code == 200:
+                        data = res.json()
+                        generated_sql = _clean_sql_markdown(
+                            data["candidates"][0]["content"]["parts"][0]["text"]
+                        )
+                        used_provider = f"Google Gemini ({m})"
+                        break
+            except Exception:
+                continue
+
+    if not generated_sql and openai_key:
+        model_name = cfg.get("openai_model", "gpt-4o-mini")
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                res = await client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {openai_key}"},
+                    json={
+                        "model": model_name,
+                        "temperature": temp,
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": req.prompt},
+                        ],
+                    },
+                )
+                if res.status_code == 200:
+                    generated_sql = _clean_sql_markdown(
+                        res.json()["choices"][0]["message"]["content"]
+                    )
+                    used_provider = f"OpenAI ({model_name})"
+        except Exception:
+            pass
+
+    if not generated_sql:
+        tbl = req.active_table or "employees"
+        generated_sql = f"SELECT * FROM {tbl} LIMIT 10;"
+        used_provider = "Local Fallback (No AI Key/Quota)"
+
+    # Validate & format with sqlglot + ParsedSql before returning
+    validated = False
+    validation_error = None
+    try:
+        ParsedSql(generated_sql)
+        generated_sql = sqlglot.transpile(generated_sql, read="duckdb", pretty=True)[0] + ";"
+        validated = True
+    except Exception as ve:
+        validation_error = str(ve)
+
+    return {
+        "success": True,
+        "provider": used_provider,
+        "query": generated_sql,
+        "validated": validated,
+        "validation_error": validation_error,
+    }

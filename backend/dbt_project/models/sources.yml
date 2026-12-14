@@ -1,0 +1,10 @@
+version: 2
+
+sources:
+  - name: bronze
+    schema: main
+    tables:
+      - name: raw_employees
+      - name: raw_orders
+      - name: raw_departments
+      - name: raw_students

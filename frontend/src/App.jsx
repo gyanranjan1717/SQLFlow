@@ -9,6 +9,7 @@ import SchemaViewer from './components/SchemaViewer';
 import DataUploader from './components/DataUploader';
 import AdminDashboard from './components/AdminDashboard';
 import DatasetManager from './components/DatasetManager';
+import WarehouseWorkbenchModal from './components/WarehouseWorkbenchModal';
 import { fetchTables, fetchExamples, visualizeQuery, createManualTable } from './services/api';
 import { getAllTablesFromIDB, cleanExpiredTables } from './services/indexedDb';
 import { DEFAULT_PRESETS } from './sampleQueries';
@@ -46,6 +47,7 @@ export default function App() {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isAdminOpen, setIsAdminOpen] = useState(false);
   const [isDatasetsOpen, setIsDatasetsOpen] = useState(false);
+  const [isWorkbenchOpen, setIsWorkbenchOpen] = useState(false);
   const [uploadInitialTab, setUploadInitialTab] = useState('file'); // 'file' | 'manual' | 'ocr'
 
   // Initial Load with 7-Day Auto-Cleanup and IndexedDB Rehydration
@@ -205,6 +207,7 @@ export default function App() {
         onOpenSchema={() => setIsSchemaOpen(true)}
         onOpenAdmin={() => setIsAdminOpen(true)}
         onOpenDatasets={() => setIsDatasetsOpen(true)}
+        onOpenWorkbench={() => setIsWorkbenchOpen(true)}
         stepsCount={visualization?.steps?.length || 0}
       />
 
@@ -213,7 +216,7 @@ export default function App() {
         {/* Top Split Area: SQL Editor + Table Schema Helper Banner */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* SQL Editor (Left 5 cols on large screens) */}
-          <div className="lg:col-span-5 h-[340px] flex flex-col">
+          <div className="lg:col-span-5 h-[360px] flex flex-col">
             <SqlEditor
               query={query}
               setQuery={setQuery}
@@ -221,11 +224,12 @@ export default function App() {
               loading={loading}
               error={error}
               activeStepClause={currentStep?.clause_sql}
+              selectedTable={selectedTable}
             />
           </div>
 
           {/* Quick Context & Ast Execution Overview (Right 7 cols on large screens) */}
-          <div className="lg:col-span-7 h-[340px] flex flex-col justify-between glass-panel rounded-2xl p-5 border border-white/10 shadow-2xl relative overflow-hidden">
+          <div className="lg:col-span-7 h-[360px] flex flex-col justify-between glass-panel rounded-2xl p-5 border border-white/10 shadow-2xl relative overflow-hidden">
             {/* Background Decorative Accent */}
             <div className="absolute top-0 right-0 w-96 h-96 bg-cyan-500/5 rounded-full blur-3xl pointer-events-none" />
             <div className="absolute bottom-0 left-0 w-80 h-80 bg-purple-500/5 rounded-full blur-3xl pointer-events-none" />
@@ -267,6 +271,11 @@ export default function App() {
                       {visualization.ast_info.tables.join(', ') || selectedTable}
                     </span>
                   </div>
+                  {visualization.ast_info.has_cte && (
+                    <span className="px-2.5 py-1 rounded-lg bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/20 text-xs font-semibold">
+                      WITH (CTE) Active
+                    </span>
+                  )}
                   {visualization.ast_info.has_where && (
                     <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/20 text-xs font-semibold">
                       WHERE Active
@@ -394,6 +403,28 @@ export default function App() {
         isOpen={isDatasetsOpen}
         onClose={() => setIsDatasetsOpen(false)}
         onDatasetsChanged={async () => {
+          try {
+            const updated = await fetchTables();
+            if (updated && updated.length > 0) {
+              setTables(updated);
+            }
+          } catch (e) {
+            console.error(e);
+          }
+        }}
+      />
+
+      {/* Data Engineering Workbench Modal */}
+      <WarehouseWorkbenchModal
+        isOpen={isWorkbenchOpen}
+        onClose={() => setIsWorkbenchOpen(false)}
+        currentQuery={query}
+        onRunQueryInVisualizer={(q, tbl) => {
+          setQuery(q);
+          if (tbl) setSelectedTable(tbl);
+          handleVisualize(q, tbl || selectedTable);
+        }}
+        onWarehouseUpdated={async () => {
           try {
             const updated = await fetchTables();
             if (updated && updated.length > 0) {

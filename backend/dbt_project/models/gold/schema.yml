@@ -1,0 +1,24 @@
+version: 2
+
+models:
+  - name: dim_employees
+    description: "Gold employee dimension enriched with department metadata and compensation band."
+    columns:
+      - name: emp_id
+        tests:
+          - unique
+          - not_null
+  - name: dim_departments
+    description: "Gold department dimension with headcount and payroll rollup."
+    columns:
+      - name: dept_name
+        tests:
+          - unique
+          - not_null
+  - name: fct_orders
+    description: "Gold orders fact mart with calculated line totals and completion flag."
+    columns:
+      - name: order_id
+        tests:
+          - unique
+          - not_null

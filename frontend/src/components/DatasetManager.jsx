@@ -22,12 +22,27 @@ import {
   clearAllTablesFromIDB, 
   cleanExpiredTables 
 } from '../services/indexedDb';
+import { validatePipeline } from '../services/api';
 
 export default function DatasetManager({ isOpen, onClose, onDatasetsChanged }) {
   const [datasets, setDatasets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [clearing, setClearing] = useState(false);
   const [notification, setNotification] = useState(null);
+  const [qualityReport, setQualityReport] = useState(null);
+  const [validatingQuality, setValidatingQuality] = useState(false);
+
+  const loadQualityScorecard = async () => {
+    setValidatingQuality(true);
+    try {
+      const res = await validatePipeline();
+      setQualityReport(res);
+    } catch (e) {
+      console.warn('Quality check note:', e);
+    } finally {
+      setValidatingQuality(false);
+    }
+  };
 
   const loadDatasets = async () => {
     setLoading(true);
@@ -44,6 +59,7 @@ export default function DatasetManager({ isOpen, onClose, onDatasetsChanged }) {
   useEffect(() => {
     if (isOpen) {
       loadDatasets();
+      loadQualityScorecard();
     }
   }, [isOpen]);
 
@@ -203,6 +219,51 @@ export default function DatasetManager({ isOpen, onClose, onDatasetsChanged }) {
             <span>{notification}</span>
           </div>
         )}
+
+        {/* Automated Bronze Data Quality Scorecard */}
+        <div className="px-6 py-3 bg-surface-100/60 border-b border-white/10">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-cyan-400" />
+              <span className="text-xs font-bold text-white uppercase tracking-wider">
+                Warehouse Data Quality Gate (Bronze → Silver)
+              </span>
+              {qualityReport && (
+                <span className={`px-2 py-0.5 text-[10px] font-extrabold rounded-full border ${
+                  qualityReport.overall_status === 'PASS'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : qualityReport.overall_status === 'WARN'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                }`}>
+                  {qualityReport.overall_status} · {qualityReport.passed_count}/{qualityReport.tables_checked} Passed
+                </span>
+              )}
+            </div>
+            <button
+              onClick={loadQualityScorecard}
+              disabled={validatingQuality}
+              className="px-2.5 py-1 rounded-lg bg-surface-200 hover:bg-surface-300 border border-white/10 text-[11px] text-slate-200 flex items-center gap-1.5 transition"
+            >
+              <RefreshCw className={`w-3 h-3 ${validatingQuality ? 'animate-spin' : ''}`} />
+              <span>Re-validate</span>
+            </button>
+          </div>
+          {qualityReport?.scorecards?.length > 0 && (
+            <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {qualityReport.scorecards.map((sc) => (
+                <div key={sc.table_name} className="px-2.5 py-1.5 rounded-lg bg-surface-200/90 border border-white/5 text-[11px] flex items-center justify-between gap-1">
+                  <span className="font-mono text-slate-200 truncate">{sc.table_name}</span>
+                  <span className={`font-bold shrink-0 ${
+                    sc.status === 'PASS' ? 'text-emerald-400' : sc.status === 'WARN' ? 'text-amber-400' : 'text-rose-400'
+                  }`}>
+                    {sc.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Datasets List */}
         <div className="p-6 overflow-y-auto max-h-[55vh] space-y-3">

@@ -32,3 +32,10 @@ Thumbs.db
 # --- Misc ---
 *.zip
 *.tar.gz
+*.duckdb
+*.duckdb.wal
+*.parquet
+backend/dbt_project/target/
+backend/dbt_project/logs/
+backend/dbt_project/dbt_packages/
+backend/exports/

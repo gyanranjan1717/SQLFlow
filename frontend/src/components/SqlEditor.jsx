@@ -10,7 +10,7 @@ import {
   Terminal,
   RefreshCw
 } from 'lucide-react';
-import { formatSql } from '../services/api';
+import { formatSql, generateSqlFromPrompt } from '../services/api';
 import { useTheme } from '../context/ThemeContext';
 
 export default function SqlEditor({
@@ -19,10 +19,14 @@ export default function SqlEditor({
   onVisualize,
   loading,
   error,
-  activeStepClause
+  activeStepClause,
+  selectedTable
 }) {
   const [copied, setCopied] = useState(false);
   const [formatting, setFormatting] = useState(false);
+  const [nlPrompt, setNlPrompt] = useState('');
+  const [generatingSql, setGeneratingSql] = useState(false);
+  const [nlMeta, setNlMeta] = useState(null);
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const { resolvedTheme } = useTheme();
@@ -119,6 +123,30 @@ export default function SqlEditor({
     }
   };
 
+  const handleGenerateSql = async (e) => {
+    e.preventDefault();
+    if (!nlPrompt.trim() || generatingSql) return;
+    setGeneratingSql(true);
+    setNlMeta(null);
+    try {
+      const res = await generateSqlFromPrompt(nlPrompt, selectedTable);
+      if (res.query) {
+        setQuery(res.query);
+        setNlMeta({
+          provider: res.provider,
+          validated: res.validated,
+        });
+        if (onVisualize) {
+          onVisualize(res.query);
+        }
+      }
+    } catch (err) {
+      setNlMeta({ error: err.message });
+    } finally {
+      setGeneratingSql(false);
+    }
+  };
+
   return (
     <div className="flex flex-col h-full rounded-2xl glass-panel overflow-hidden border border-white/10 shadow-2xl">
       {/* Editor Header Toolbar */}
@@ -157,6 +185,43 @@ export default function SqlEditor({
           </button>
         </div>
       </div>
+
+      {/* GenAI Text-to-SQL Bar */}
+      <form
+        onSubmit={handleGenerateSql}
+        className="flex flex-wrap items-center gap-2 px-3 py-2 bg-surface-100/70 border-b border-white/5"
+      >
+        <div className="flex-1 min-w-[200px] relative flex items-center">
+          <Sparkles className="w-3.5 h-3.5 text-purple-400 absolute left-2.5 pointer-events-none" />
+          <input
+            type="text"
+            value={nlPrompt}
+            onChange={(e) => setNlPrompt(e.target.value)}
+            placeholder="Ask AI in plain English (e.g., Show top 5 completed orders from fct_orders)..."
+            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-surface-200/90 text-slate-200 placeholder:text-slate-500 border border-white/10 focus:border-purple-500/60 focus:outline-none"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={generatingSql || !nlPrompt.trim()}
+          className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white disabled:opacity-50 transition-all shadow-sm"
+        >
+          {generatingSql ? (
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Sparkles className="w-3.5 h-3.5" />
+          )}
+          <span>{generatingSql ? 'Generating...' : 'Generate SQL'}</span>
+        </button>
+        {nlMeta && !nlMeta.error && (
+          <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25">
+            {nlMeta.provider} {nlMeta.validated ? '· sqlglot OK' : ''}
+          </span>
+        )}
+        {nlMeta?.error && (
+          <span className="text-[10px] text-rose-400">{nlMeta.error}</span>
+        )}
+      </form>
 
       {/* Monaco Code Editor */}
       <div className="flex-1 min-h-[220px] relative">
